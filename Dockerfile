@@ -4,7 +4,7 @@ WORKDIR /app
 
 RUN corepack enable
 
-COPY package.json pnpm-lock.yaml ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 
 COPY tsconfig.json ./
@@ -28,7 +28,7 @@ COPY --from=builder /app/dist ./dist
 COPY public ./public
 # 首次启动的配置种子（同时也是 tsc 需要的类型来源）；之后以 data/config/game-config.json 为准
 COPY game-config.example.json ./game-config.example.json
-COPY package.json pnpm-lock.yaml ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 
 RUN corepack enable \
  && pnpm install --prod --frozen-lockfile \
