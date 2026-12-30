@@ -16,7 +16,7 @@
 
 - 服务端依赖单向：`server` → `board-sync` → `board-state` → `board-persist` / `board-config`。
 - 配置运行期可变：`liveConfig` / `getTotalSquares()` / `publicConfig()`；不缓存 `rows` / `cols` / `TOTAL_SQUARES` / `gridState` 引用。
-- `publicConfig()` 是敏感字段唯一出口；导出不带 `devPassword`。
+- `publicConfig()` 是敏感字段唯一出口；导出不带 `devPassword`。配置里只存加盐 scrypt 哈希（旧明文启动时自动迁移），环境变量明文只在内存里哈希。
 - `serveStatic` 前的 `no-cache` 中间件不能删。
 - `serveMinified()` 必须在模块顶层 `app.use` 注册；esbuild `target: esnext`、`charset: utf8`。
 - socket.io `auth` 必须回调式/对象式；`online-users` 不用 `volatile`。
@@ -89,6 +89,7 @@
 ### 开发者工具与导入导出
 
 - 登录、退出、失败 5 次锁定、token 过期、服务端重启 token 失效。
+- `game-config.json` 里的旧明文 `devPassword` 首次启动后变成 `scrypt$...` 哈希，用原密码能登录；只改环境变量 `DEV_PASSWORD`（明文）也能登录，且配置里的旧明文同样被迁移；畸形哈希不能登录，也不会被当成明文再哈希。
 - 矩形/闭合区域批量改色，`range` 本机套用颜色正确。
 - 导出选区是两个菜单项：PNG 只下图片、JSON 只下 JSON，文件名带起点与尺寸。
 - 导入 JSON：选文件 → 起点面板三种起点都能用；文件自带起点越界、当前位置越界、点选起点越界都只报错（点选模式留在原地可换点，Esc / 取消退出）；导入后 `update-region` 广播到其它客户端颜色正确。
@@ -96,8 +97,8 @@
 - 导入后仍在开发者模式：token 失效会静默重登并重试那一块；重登失败只提示，不退模式。
 - 点选起点时画面上跟着一个半透明（0.6）的落点预览，绿色虚线框照旧。
 - 超过 10 万格的 JSON 会被切成多次 `/api/dev/draw` 请求，最终结果与文件一致。
-- 导出 `.bbx` 不含 `devPassword`。
-- 导入二次确认，覆盖后 `devPassword` 保留，`port` 不热改。
+- 导出 `.bbx` 不含 `devPassword`（哈希值也不导出）。
+- 导入二次确认，覆盖后 `devPassword`（哈希）保留，`port` 不热改。
 - BBEX magic/版本/长度/校验和任一不符返回 400 `bad-package`。
 - 上传大小限制、multipart 二进制不损坏。
 

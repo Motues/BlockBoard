@@ -30,7 +30,7 @@ wget https://raw.githubusercontent.com/Motues/blockboard/main/docker-compose.yml
 docker compose up -d
 ```
 
-> 开发者密码也可以用环境变量 `DEV_PASSWORD` 给（优先级高于配置里的 `devPassword`），见 compose 里的注释。
+> 开发者密码也可以用环境变量 `DEV_PASSWORD` 给（优先级高于配置里的 `devPassword`，也接受同格式的哈希），见 compose 里的注释。
 
 ## 配置
 
@@ -42,7 +42,7 @@ docker compose up -d
 | `rows` / `cols` | 棋盘行数 / 列数 |
 | `cellSize` | 每个方块的像素尺寸 |
 | `port` | 服务端监听的端口。环境变量 `PORT` 优先级更高（Docker 部署就是用它把内部端口钉在 3000） |
-| `devPassword` | 开发者工具的密码。留空则关闭；环境变量 `DEV_PASSWORD` 优先级更高 |
+| `devPassword` | 开发者密码，保存为加盐 scrypt 哈希（旧版明文会在首次启动时自动哈希并写回）。留空则关闭；环境变量 `DEV_PASSWORD` 优先级更高 |
 | `devSessionHours` | 开发者会话时长（小时，默认 8） |
 
 ## 界面

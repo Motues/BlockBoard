@@ -33,7 +33,7 @@ wget https://raw.githubusercontent.com/Motues/blockboard/main/docker-compose.yml
 docker compose up -d
 ```
 
-> The developer password can also be supplied through the `DEV_PASSWORD` environment variable (it wins over the `devPassword` field) — see the comments in the compose file.
+> The developer password can also be supplied through the `DEV_PASSWORD` environment variable (it wins over the `devPassword` field and also accepts a hash in the same format) — see the comments in the compose file.
 
 ## Configuration
 
@@ -45,7 +45,7 @@ The server reads `data/config/game-config.json` (seeded on first start from the
 | `rows` / `cols` | Number of rows / columns |
 | `cellSize` | Size of each block in pixels |
 | `port` | Port the server listens on. The `PORT` environment variable wins over this field (the Docker image uses it to pin the internal port to 3000) |
-| `devPassword` | Password for the developer tools. Empty keeps them disabled; the `DEV_PASSWORD` environment variable wins over this field |
+| `devPassword` | Password for the developer tools, stored as a salted scrypt hash (a legacy plaintext value is hashed and written back on first start). Empty keeps them disabled; the `DEV_PASSWORD` environment variable wins over this field |
 | `devSessionHours` | How long a developer session stays valid, in hours (default 8) |
 
 ## Interface

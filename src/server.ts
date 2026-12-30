@@ -84,7 +84,7 @@ startAutoSave(60 * 1000);
 const devPassword = resolveDevPassword();
 
 const devApi = registerDevApi(app, {
-  password: devPassword.password,
+  passwordHash: devPassword.passwordHash,
   sessionHours: Number(liveConfig.devSessionHours) || 8,
   // 不给 cols / rows：数据导入会换掉尺寸，dev-api 每次请求按当前 liveConfig / gridState 取，
   // 缓存启动时那份会让"导入放大棋盘后越界"必须重启才恢复

@@ -6,6 +6,16 @@
 
 ## Unreleased Change
 
+#### 安全改进
+
+- 开发者密码改为加盐 scrypt 哈希存储，`game-config.json` 不再保存明文；旧配置里的明文密码会在启动时自动哈希并写回，登录与数据导出/导入接口改用 scrypt 派生后定长比较校验。
+
+### English
+
+#### Security
+
+- The developer password is now stored as a salted scrypt hash instead of plaintext in `game-config.json`. Legacy plaintext passwords are hashed and written back on startup, and login / data export / import endpoints verify passwords via scrypt derivation and a constant-time comparison.
+
 ## [1.7.3] - 2026-12-27
 
 #### 问题修复

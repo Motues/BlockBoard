@@ -34,7 +34,7 @@ const SEED_CONFIG_FILE = path.join(ROOT_DIR, 'game-config.example.json');
 /** 生效配置文件（`data/config/game-config.json`）的绝对路径。写盘 / 导出都以它为准。 */
 export const CONFIG_FILE_PATH = CONFIG_FILE;
 
-/** game-config.json 的形状：服务端专用字段（devPassword）也在里面 */
+/** game-config.json 的形状：服务端专用字段（devPassword，存加盐 scrypt 哈希）也在里面 */
 export interface GameConfig {
   rows: number;
   cols: number;
@@ -113,7 +113,7 @@ function loadConfig(): typeof configShape {
   }
 }
 
-/** 当前生效的配置（含 devPassword，**不要**整个下发） */
+/** 当前生效的配置（含 devPassword 哈希，**不要**整个下发） */
 export let liveConfig = loadConfig() as GameConfig;
 
 /** 配置里写的端口（PORT 环境变量没给或给得不合法时用）*/
@@ -162,7 +162,7 @@ export function getTotalSquares(): number {
   return liveConfig.rows * liveConfig.cols;
 }
 
-/** 剥掉敏感字段后的配置：**不含 devPassword**，可以安全下发 */
+/** 剥掉敏感字段后的配置：**不含 devPassword（及其哈希）**，可以安全下发 */
 function withoutSecrets(config: GameConfig): Omit<GameConfig, 'devPassword'> {
   const { devPassword: _devPassword, ...safe } = config;
   return safe;

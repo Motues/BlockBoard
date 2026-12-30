@@ -98,11 +98,18 @@ RLE 紧凑状态：每个色块三个 varint `[跳过多少个黑格, 连续多�
 2. `game-config.json` 的 `devPassword`（`source: 'config'`）；
 3. 都没有 —— 开发者工具整个关闭，登录接口返回 503 `disabled`。
 
+密码只以**加盐 scrypt 哈希**存储，不存明文（`src/password.ts`）：格式为
+`scrypt$16384$8$1$<16 字节盐的 hex>$<64 字节派生密钥的 hex>`，参数固定（N=16384、r=8、p=1），
+盐每次随机。`game-config.json` 的 `devPassword` 正常就是这种哈希；读到旧版明文（含部署时手写的明文）时，
+启动阶段会把它哈希后写回配置文件，运行时内存里也只留哈希。即使环境变量已经覆盖了生效密码，配置里的旧明文同样会迁移；
+写盘失败只打警告、不挡启动，下次重启再试。环境变量 `DEV_PASSWORD` 通常写明文，也接受同样的哈希串；
+明文只在启动时用于在内存里生成哈希。
+
 数据导出 / 导入不要求先登录开发者模式：它们只认当次请求头 `x-dev-password`（`guardAdminPassword`），这份密码与登录用开发者密码是同一个。失败次数与登录共用同一份按 IP 记录（5 次锁 5 分钟）。客户端复用设置里已保存的开发者密码（`getSavedDevPassword()`）：没保存就提示先保存，不另存、不偷偷登录换 token。
 
 - 登录成功下发 `crypto.randomBytes(32).toString('hex')` 随机 token，只存内存（`Map<token, expiresAt>`），有效期 `devSessionHours`（默认 8 小时，最小 1 小时），后台每 30 分钟清理过期项（定时器 `unref()`）。
 - 请求带 `x-dev-token` 头（也接受 `Authorization: Bearer`）。
-- 密码比对用 `crypto.timingSafeEqual`；长度不同先比长度（长度不等会抛错）。
+- 密码校验按存储的盐与参数用异步 `crypto.scrypt` 重新派生，再用 `crypto.timingSafeEqual` 比较派生密钥（不阻塞事件循环）；格式不对的 `scrypt$` 串直接判失败，不会被当成明文。
 - 失败锁定按 IP（优先 `x-forwarded-for` 第一段，否则 `local`）：连续失败 5 次锁 5 分钟，锁定期过后清零。成功登录清掉该 IP 失败记录。
 - 退出登录立刻作废 token；服务端重启后所有 token 失效。
 - `MAX_REGION_CELLS = 200000`：单次批量操作格子上限，矩形按 `width * height`，区域按 `cells.length`。
@@ -162,11 +169,11 @@ magic / 版本 / 长度之和 / 两个校验和逐项校验，任一不符都当
 
 - 导出：`POST /api/dev/export` 拿到 blob 后 `<a download>`，文件名取 `Content-Disposition`（服务端生成 `BlockBoard-<yyyyMMdd-HHmmss>.bbx`），失败把服务端 `error` 经 `TRANSFER_ERROR_KEYS` 映射成 i18n。
 - 导入：点第一下只是确认（按钮变「确认覆盖？」，`armed` 类，3 秒收回），第二下才上传。上传用 `FormData` 的 `package` 字段。
-- 导入成功后状态行显示新棋盘尺寸，不说“密码改了”或“端口改了”：`devPassword` 被保留；`port` 在设置了 `PORT` 环境变量时（Docker 就是这么部署的）同样被保留，其它情况下改了也要重启才生效。
+- 导入成功后状态行显示新棋盘尺寸，不说“密码改了”或“端口改了”：`devPassword`（哈希）被保留；`port` 在设置了 `PORT` 环境变量时（Docker 就是这么部署的）同样被保留，其它情况下改了也要重启才生效。
 
 刻意取舍：
 
-- `devPassword` 既不导出也不导入：导出文件可能被转发，带管理密码等于泄露；导入别人包会换掉自己密码、被锁在开发者工具外。`applyImport` 把服务器当前 `liveConfig.devPassword` 合并进新配置（保留字段由 `preservedFields()` 给出）。
+- `devPassword` 既不导出也不导入：导出文件可能被转发，带管理密码（即使只是哈希）也会给离线破解机会；导入别人包会换掉自己密码、被锁在开发者工具外。`applyImport` 把服务器当前 `liveConfig.devPassword` 合并进新配置（保留字段由 `preservedFields()` 给出）。
 - 监听端口优先级：`PORT` 环境变量 > `game-config.json` 的 `port`（解析在 `board-config.ts`，启动时一次性定下）。设了 `PORT` 时 `preservedFields()` 会把 `port` 一起保留 —— 免得一个来源不明的备份把容器里的服务改到别的端口上，那时改端口只能改部署。
 - 导入实时生效：`writeGameConfig()` 写盘（先 `.tmp` 再 `rename`；目标是被挂载进来的文件时 `rename` 报 `EBUSY`，退回原地覆写，见 `doc/state-format.md`）→ `setLiveConfig()` 换运行期配置 → `replaceGrid()` 按新尺寸重排、换新 epoch、`syncRev` 归零并立刻写盘 → `resetBoardForClients()` 广播 `board-reset`。改尺寸不用重启，在线客户端自动重同步。这要求 `rows` / `cols` 运行期取值：`TOTAL_SQUARES` 已删，走 `getTotalSquares()`；`gridState` 从 `const` 变 `let` + `getGridState()`。开发者工具的批量改色边界同样按当前值取（见上文），否则放大棋盘后框选会一直报“超出棋盘范围”。
 - 失败回滚：先写文件再换内存；内存抛错就把 `game-config.json` 还原回原始字节、运行期配置退回旧的。不留“文件新配置、服务端旧配置”半成品。

@@ -3,18 +3,23 @@
 //
 // 认证：密码优先取环境变量 DEV_PASSWORD，其次 game-config.json 的 devPassword，
 // 两者都没有就整个关闭；校验通过下发一个内存里的随机 token（默认 8 小时过期），
-// 之后请求带 x-dev-token（或 Authorization: Bearer）。密码比对用 timingSafeEqual，
-// 并按 IP 限制失败次数。
+// 之后请求带 x-dev-token（或 Authorization: Bearer）。
+// 存放的密码一律是加盐 scrypt 哈希（见 password.ts）：配置里的旧明文密码会在启动时
+// 自动迁移写回哈希；环境变量通常仍是明文，启动时在内存里哈希掉，之后只留哈希。
+// 校验用 scrypt 派生后再 timingSafeEqual，并按 IP 限制失败次数。
 //
 // 导出 / 导入不要求先登录开发者模式：它们是危险操作，但只认「这一次请求里带的开发者密码」
 // （x-dev-password 头，与登录用的是同一份密码），失败同样计入按 IP 的锁定。这样设置弹窗里
 // 复用已经保存的开发者密码就能用，不必先去点开发者工具。
 
 import crypto from 'crypto';
+import fs from 'fs';
 import type { Context, Hono } from 'hono';
-import { liveConfig } from './board-config';
+import { CONFIG_FILE_PATH, GameConfig, liveConfig } from './board-config';
 import { getGridState } from './board-state';
+import { writeGameConfig } from './board-persist';
 import { ImportError, applyImport, exportFileName, exportPackage, MAX_PACKAGE_BYTES } from './board-transfer';
+import { hashPassword, looksLikePasswordHash, verifyPassword } from './password';
 import { BLACK, PRESET_MAX, RGB_MASK, isCustomValue, toLegacyIndex } from './state';
 
 /** token 有效期（小时），可用 game-config.json 的 devSessionHours 覆盖 */
@@ -38,7 +43,8 @@ export interface DevPaintResult {
 // 传进来的尺寸会被闭包缓存成"启动那一刻的值"，于是导入放大棋盘后越界的框选要重启才恢复。
 // 一律改成每次请求现场取：矩形用 liveConfig，格子下标用 getGridState().length。
 export interface DevApiOptions {
-  password: string;
+  /** 开发者密码的加盐哈希；空串表示未启用 */
+  passwordHash: string;
   sessionHours: number;
   /** 把矩形区域涂成某个取值 */
   paintRect: (x: number, y: number, width: number, height: number, color: number) => DevPaintResult;
@@ -61,15 +67,48 @@ export interface DevAuthInfo {
   enabled: boolean;
 }
 
-/** 密码来源：环境变量优先，其次 game-config.json */
-export function resolveDevPassword(): { password: string; source: 'env' | 'config' | 'none' } {
+function toPasswordHash(value: string): string {
+  // 已经是哈希（包括畸形 scrypt$ 串）就原样交给校验，不要对哈希再哈希一次
+  return looksLikePasswordHash(value) ? value : hashPassword(value);
+}
+
+/**
+ * 把 game-config.json 里遗留的明文 devPassword 换成加盐哈希并写回磁盘。
+ * 即使环境变量 DEV_PASSWORD 覆盖了生效密码，也要迁移配置：磁盘上不该继续留着明文。
+ * 写盘失败不挡启动（运行时已经用哈希），只打警告，下次启动再试。
+ */
+function migrateConfigPassword(): void {
+  const stored = typeof liveConfig.devPassword === 'string' ? liveConfig.devPassword.trim() : '';
+  if (!stored || looksLikePasswordHash(stored)) return;
+
+  const hashed = hashPassword(stored);
+  liveConfig.devPassword = hashed;
+
+  try {
+    const raw = JSON.parse(fs.readFileSync(CONFIG_FILE_PATH, 'utf-8')) as Record<string, unknown>;
+    raw.devPassword = hashed;
+    writeGameConfig(raw as GameConfig);
+    console.log('[dev] migrated plaintext devPassword to a salted scrypt hash in game-config.json');
+  } catch (error) {
+    console.warn(
+      '[dev] could not save the hashed devPassword to game-config.json:',
+      (error as Error).message
+    );
+  }
+}
+
+/** 密码来源：环境变量优先，其次 game-config.json；返回的始终是加盐哈希 */
+export function resolveDevPassword(): { passwordHash: string; source: 'env' | 'config' | 'none' } {
+  // 先迁移配置：不管环境变量有没有覆盖，旧明文都不该留在磁盘上
+  migrateConfigPassword();
+
   const fromEnv = typeof process.env.DEV_PASSWORD === 'string' ? process.env.DEV_PASSWORD.trim() : '';
-  if (fromEnv.length > 0) return { password: fromEnv, source: 'env' };
+  if (fromEnv.length > 0) return { passwordHash: toPasswordHash(fromEnv), source: 'env' };
 
   const fromConfig = typeof liveConfig.devPassword === 'string' ? liveConfig.devPassword.trim() : '';
-  if (fromConfig.length > 0) return { password: fromConfig, source: 'config' };
+  if (fromConfig.length > 0) return { passwordHash: fromConfig, source: 'config' };
 
-  return { password: '', source: 'none' };
+  return { passwordHash: '', source: 'none' };
 }
 
 export function registerDevApi(app: Hono, options: DevApiOptions): DevAuthInfo {
@@ -78,7 +117,7 @@ export function registerDevApi(app: Hono, options: DevApiOptions): DevAuthInfo {
     // 而这个 API 只在启动时注册一次；把尺寸缓存在闭包里就会出现
     // “导入放大棋盘后，越过旧边界的框选被判 out-of-range、必须重启才生效”。
     // 每次请求都按当前状态取：格子边界用 gridState 的实际长度，矩形用 liveConfig。
-    const { password } = options;
+    const { passwordHash } = options;
     const sessionMs = Math.max(1, options.sessionHours || DEFAULT_SESSION_HOURS) * 60 * 60 * 1000;
 
     // token -> 过期时间
@@ -86,7 +125,7 @@ export function registerDevApi(app: Hono, options: DevApiOptions): DevAuthInfo {
     // ip -> { count, blockedUntil }
     const failures = new Map<string, { count: number; blockedUntil: number }>();
 
-    const enabled = password.length > 0;
+    const enabled = passwordHash.length > 0;
 
     function clientIp(c: Context): string {
         const forwarded = c.req.header('x-forwarded-for');
@@ -118,12 +157,9 @@ export function registerDevApi(app: Hono, options: DevApiOptions): DevAuthInfo {
         failures.set(ip, record);
     }
 
-    function sameSecret(a: string, b: string): boolean {
-        const left = Buffer.from(a);
-        const right = Buffer.from(b);
-        // 长度不同时 timingSafeEqual 会抛错，先比长度（长度本身不算敏感信息）
-        if (left.length !== right.length) return false;
-        return crypto.timingSafeEqual(left, right);
+    async function checkPassword(given: string): Promise<boolean> {
+        if (!given || !enabled) return false;
+        return verifyPassword(given, passwordHash);
     }
 
     function readToken(c: Context): string {
@@ -165,7 +201,7 @@ export function registerDevApi(app: Hono, options: DevApiOptions): DevAuthInfo {
     // --- 危险操作（数据导出 / 导入）的密码校验 ---
     // 其实就是开发者密码：设置弹窗复用同一栏（先换一次 /api/dev/login 拿 token 提交），
     // 所以这里不要求 x-dev-token，失败次数与登录共用同一份记录，锁定期也一样。
-    function guardAdminPassword(c: Context, given: string): Response | null {
+    async function guardAdminPassword(c: Context, given: string): Promise<Response | null> {
         if (!enabled) {
             return c.json({
                 ok: false,
@@ -180,7 +216,7 @@ export function registerDevApi(app: Hono, options: DevApiOptions): DevAuthInfo {
             return c.json({ ok: false, error: 'locked', message: '尝试次数过多，请稍后再试 / Too many attempts' }, 429);
         }
 
-        if (!given || !sameSecret(given, password)) {
+        if (!given || !(await checkPassword(given))) {
             recordFailure(ip);
             return c.json({ ok: false, error: 'bad-password', message: '开发者密码不正确 / Wrong developer password' }, 401);
         }
@@ -280,7 +316,7 @@ export function registerDevApi(app: Hono, options: DevApiOptions): DevAuthInfo {
         }
 
         const given = typeof body.password === 'string' ? body.password : '';
-        if (!given || !sameSecret(given, password)) {
+        if (!given || !(await checkPassword(given))) {
             recordFailure(ip);
             return c.json({ ok: false, error: 'bad-password', message: '密码不正确 / Wrong password' }, 401);
         }
@@ -321,8 +357,8 @@ export function registerDevApi(app: Hono, options: DevApiOptions): DevAuthInfo {
     });
 
     // --- 数据导出：game-config.json（已剥离 devPassword）+ 二进制存档 ---
-    app.post('/api/dev/export', (c) => {
-        const denied = guardAdminPassword(c, (c.req.header('x-dev-password') || '').trim());
+    app.post('/api/dev/export', async (c) => {
+        const denied = await guardAdminPassword(c, (c.req.header('x-dev-password') || '').trim());
         if (denied) return denied;
 
         try {
@@ -377,7 +413,7 @@ export function registerDevApi(app: Hono, options: DevApiOptions): DevAuthInfo {
             if (parts && parts.fields.password) password = parts.fields.password.trim();
         }
 
-        const denied = guardAdminPassword(c, password);
+        const denied = await guardAdminPassword(c, password);
         if (denied) return denied;
 
         const { pkg } = extractUpload(contentType, raw);

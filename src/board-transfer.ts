@@ -8,7 +8,7 @@
 //   uint32                 4B   save 字节数（0 = 没有存档，棋盘按全黑起）
 //   SHA-256(config 字节)   32B  导出文件被改动过 / 下载损坏时能立刻发现
 //   SHA-256(save 字节)     32B  save 长度为 0 时是全 0
-//   config 字节            JSON 文本，导出时**已剥离 devPassword**
+//   config 字节            JSON 文本，导出时**已剥离 devPassword（哈希）**
 //   save 字节              data/board-state.dat 原样（v3 存档自带 deflate）
 //
 // 为什么不用 zip：本项目零依赖、没有构建步骤，自己定一个带头和校验的容器
@@ -88,7 +88,7 @@ function sameDigest(a: Buffer, b: Buffer): boolean {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-/** 读当前磁盘上的 game-config.json，剥掉 devPassword 后作为导出内容 */
+/** 读当前磁盘上的 game-config.json，剥掉 devPassword（哈希）后作为导出内容 */
 function exportConfigText(): Buffer {
   const configFile = gameConfigFilePath();
 

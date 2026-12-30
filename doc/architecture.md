@@ -15,16 +15,17 @@
 - `src/board-transfer.ts` —— 数据导出 / 导入的 BBEX 打包格式与导入应用 + 回滚。
 - `src/state.ts` —— 取值约定与编解码（24bit / 4bit / 1bit、RLE、批量差量 runs、重排）。编码先出 `Buffer`，字符串版只是 base64 包装；存档是带 magic、尺寸、epoch、rev 与 deflate 的 v3 格式（`buildSaveFile` / `parseSaveFile`，v2 也能读）。
 - `src/dev-api.ts` —— 开发者工具服务端：密码解析、密码换 token、token 校验、批量改色、数据导出 / 导入。
+- `src/password.ts` —— 开发者密码的加盐 scrypt 哈希生成与校验（固定参数 `N=16384, r=8, p=1`，16 字节随机盐）。哈希格式 `scrypt$N$r$p$salt$key`；`looksLikePasswordHash()` 判定是否已是哈希，`resolveDevPassword()` 据此把配置里的旧明文迁移掉。
 - `src/minify.ts` —— 前端资源压缩：启动时用 esbuild 把 `public/` 下 js / css 去注释、压行、改局部变量名，结果常驻内存后由中间件发出。
 - `public/` —— 纯 ES module 客户端，无打包、无构建步骤，由 `public/index.html` 通过 `public/js/main.mjs` 加载。源码就是发给浏览器的那套的可读版本，压缩只发生在发送时。
-- `game-config.example.json` —— 棋盘尺寸、端口、开发者密码、会话时长。**进版本库**，但只是**首次启动的种子**（也是 tsc 取类型的来源）：生效的是 `data/config/game-config.json`，首启时由它拷过来，之后改仓库里这份不生效。`.gitignore` 掉了 `data/`，所以生效配置不进版本库（里面可能有 `devPassword`）。端口可被环境变量 `PORT` 覆盖（优先级更高），Docker 部署就是这么固定内部 3000 的。
+- `game-config.example.json` —— 棋盘尺寸、端口、开发者密码、会话时长。**进版本库**，但只是**首次启动的种子**（也是 tsc 取类型的来源）：生效的是 `data/config/game-config.json`，首启时由它拷过来，之后改仓库里这份不生效。`.gitignore` 掉了 `data/`，所以生效配置不进版本库（里面可能有 `devPassword` 哈希；运行时不会把明文密码留在磁盘上）。端口可被环境变量 `PORT` 覆盖（优先级更高），Docker 部署就是这么固定内部 3000 的。
 - `Dockerfile` / `docker-compose.yml` / `.dockerignore` —— 容器部署。内部端口固定 `3000`（`ENV PORT=3000`），只挂 `data/` 一个目录（配置与存档都在里面）：配置不是挂载点，导入存档可以照常原子写盘。没有 entrypoint，直接 `USER node`（uid 1000）跑 `node dist/server.js`，所以挂载出来的 `data/` 要归 uid 1000。
 - `data/` —— 运行时生成的存档目录（`board-state.dat`、`board-size.json`），不进版本库。
 - `FEATURE.md` —— 还没做的同步优化（分块下发 / 增量同步 / 瓦片）。
 
 `board-state` 需要广播或写盘时，通过 `initBoardState()` 注入的回调（`onFlushPending` / `onPersist` / `onRegionPaint`）回调到 `server.ts`，不反向 import `board-sync`。
 
-> `init-game` 下发的 `config` 走 `publicConfig()`，不再包含 `devPassword`。以前直接 spread `game-config.json` 会把开发者密码明文发给每个客户端。加字段时注意别再把敏感项塞进 `gameConfig` 直接下发。
+> `init-game` 下发的 `config` 走 `publicConfig()`，不再包含 `devPassword`（及其哈希）。以前直接 spread `game-config.json` 会把开发者密码发给每个客户端。加字段时注意别再把敏感项塞进 `gameConfig` 直接下发。
 
 ## 静态资源与缓存
 
